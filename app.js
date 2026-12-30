@@ -22,7 +22,7 @@
    if(!response.ok)throw error(response.status===401?'SESSION_EXPIRED':response.status===403?'ACCESS_DENIED':'REQUEST_REJECTED');
    const value=await response.text();return value?JSON.parse(value):null;
  }
- async function rpc(name,body={}){if(!token)throw error('LOGIN_REQUIRED');return fetchJson('/rest/v1/rpc/'+(['save_anon','requests_anon','enable_anon','decide_anon'].includes(name)?'ss063_':['enable','requests','decide'].includes(name)?'ss062_':['context','delete_draft','review_access','issue'].includes(name)?'ss061_':'ss06_')+name.replace(/_anon$/,''),'POST',body);}
+ async function rpc(name,body={}){if(!token)throw error('LOGIN_REQUIRED');return fetchJson('/rest/v1/rpc/'+(['save_anon','requests_anon','enable_anon','decide_anon','bulk_anon'].includes(name)?'ss063_':['enable','requests','decide'].includes(name)?'ss062_':['context','delete_draft','review_access','issue'].includes(name)?'ss061_':'ss06_')+name.replace(/_anon$/,''),'POST',body);}
  function cleanUrl(){history.replaceState(null,'',location.pathname);}
  async function beginLogin(){
    if(!safeConfig())throw error('CONFIG_REQUIRED');
@@ -84,7 +84,7 @@
  }
  const metricData=r=>[['Đại biểu',r.eligible_count],['Đã nộp',r.submitted_count],['Chưa nộp',r.eligible_count-r.submitted_count],['Ứng viên',r.candidates.length]];
  const rosterData=(r,q)=>[r.status,r.roster,q.enabled,q.anonymous];
- const approvalData=(r,q)=>[r.status,r.eligible_count,r.roster,q.enabled,q.anonymous,q.items,q.expires_at];
+ const approvalData=(r,q)=>[r.status,r.eligible_count,r.roster,q.enabled,q.anonymous,q.items,q.expires_at,r.revision,q.qr_token];
  function adminControls(r){
    show('edit',r.status==='draft');show('deletedraft',r.status==='draft'&&!r.opened_at&&r.submitted_count===0&&r.roster.every(v=>!v.used&&!v.issued&&!v.expires_at));show('prepare',r.status==='draft');show('backdraft',r.status==='waiting');show('open',r.status==='waiting');$('open').disabled=r.roster.some(v=>!v.issued);show('close',r.status==='open');show('share',r.status==='waiting'||r.status==='open');show('archive',r.status==='closed');show('hide',r.status==='closed');text('archive',r.archived?'Bỏ lưu hồ sơ':'Lưu hồ sơ');text('hide',r.hidden?'Hiện phòng':'Ẩn phòng');
  }
@@ -98,7 +98,7 @@
      show('rostersection',!q.anonymous);
      if(!same(rosterData(previous,priorQr),rosterData(r,q)))renderRoster(r);
      if(!same(approvalData(previous,priorQr),approvalData(r,q)))renderApprovals();
-     adminControls(r);showCommonQr();return;
+     syncBulkButton();adminControls(r);showCommonQr();return;
    }
    selection=new Set();blank=false;show('create',false);show('detail');clearCodes();
    if(previous?.id!==r.id||!['waiting','open'].includes(r.status)){show('qrbox',false);$('link').value='';drawnQr=null;}
@@ -150,7 +150,30 @@
  const transitions={prepare:'prepare',backdraft:'edit',open:'open',close:'close',archive:null,hide:null};for(const k of Object.keys(transitions))$(k).onclick=()=>action(async()=>{if(!room?.admin)return;let a=transitions[k]||(k==='archive'?(room.archived?'unarchive':'archive'):(room.hidden?'unhide':'hide'));if(!confirm(a==='close'?'Đóng phiếu vĩnh viễn? Không thể mở lại.':'Xác nhận: '+$(k).textContent+'?'))return;const id=room.id;await rpc('transition',{p_room:id,p_action:a,p_revision:room.revision});await rooms();await loadRoom(id);if(a==='prepare'&&qrState?.anonymous&&!qrState.enabled){await rpc('enable_anon',{p_room:id,p_revision:room.revision,p_pin:null});await loadRoom(id);}});
  function showCommonQr(){if(!room?.admin)return;const url=new URL('vote.html',c.site).href+'#room='+room.id+(qrState?.enabled?'&join='+qrState.qr_token+(qrState.anonymous?'&mode=approval':'')+(qrState.pin_required?'&pin=1':''):'');if(qrState?.enabled&&!/^[0-9a-f]{64}$/.test(qrState.qr_token))throw error('REQUEST_REJECTED');if($('link').value!==url)$('link').value=url;if(drawnQr!==url){drawQr(url);drawnQr=url;}text('qrhelp',qrState?.enabled?(qrState.anonymous?'Quét QR, gửi yêu cầu và trình mã nhận diện. Không nhập họ tên hoặc Gmail.':'Quét QR, nhập họ tên, trình mã nhận diện để ban tổ chức duyệt. Không cần Gmail.'):'Phòng dùng mã riêng đã cấp. Với phòng mới, bật xét duyệt QR chung để không cần phát mã.');show('qrbox',!qrState?.anonymous||qrState?.enabled===true);}
  function pin8(){const b=new Uint32Array(1);do{crypto.getRandomValues(b);}while(b[0]>=4200000000);return String(b[0]%100000000).padStart(8,'0');}
- function renderApprovals(){const enabled=qrState?.enabled===true,waiting=room.status==='waiting';show('approvalpanel',waiting||enabled);show('enableqr',waiting&&room.id.slice(0,8).toUpperCase()!=='BBCF214C'&&(enabled||room.roster.every(v=>!v.expires_at&&!v.used)));text('enableqr',enabled?'Đổi QR / PIN':'Bật QR chung');show('pinoption',!$('enableqr').hidden);show('refreshrequests',enabled);show('approvalrows',enabled);text('approvalnote',enabled?'Đối chiếu trực tiếp họ tên, suất đại biểu và mã nhận diện trên điện thoại trước khi duyệt. Chỉ một phiên có quyền cho mỗi suất.':'Bật QR chung cho phòng chưa cấp mã riêng. Không thay đổi các phòng cũ.');$('approvalrows').replaceChildren();if(!enabled)return;
+ function bulkPlan(){
+   const r=room,q=qrState;
+   if(!r?.admin||r.status!=='waiting'||r.id.slice(0,8).toUpperCase()==='BBCF214C'||q?.anonymous!==true||q.enabled!==true||!Number.isInteger(r.revision)||!Number.isInteger(r.eligible_count)||r.eligible_count<1||r.eligible_count>500||!Array.isArray(r.roster)||r.roster.length!==r.eligible_count||!Array.isArray(q.items)||!/^[0-9a-f]{64}$/.test(q.qr_token)||!(Date.parse(q.expires_at)>Date.now())||r.submitted_count!==0)return null;
+   const active=q.items.filter(x=>x.state==='approved'||x.state==='pending'),pending=active.filter(x=>x.state==='pending'),approved=active.filter(x=>x.state==='approved');
+   const unique=(xs)=>new Set(xs).size===xs.length;
+   if(!pending.length||active.length!==r.eligible_count||!unique(active.map(x=>x.id))||!unique(active.map(x=>x.display_ref))||active.some(x=>!uuid.test(x.id)||!/^[A-F0-9]{12}$/.test(x.display_ref))||pending.some(x=>x.slot!==null)||!unique(r.roster.map(v=>v.slot))||r.roster.some(v=>!Number.isInteger(v.slot)||v.slot<1||v.slot>500||v.used))return null;
+   const valid=r.roster.filter(v=>v.issued===true&&Date.parse(v.expires_at)>Date.now()),occupied=r.roster.filter(v=>v.issued||v.used||v.expires_at);
+   if(valid.length!==approved.length||occupied.length!==valid.length||!unique(approved.map(x=>x.slot))||approved.some(x=>!valid.some(v=>v.slot===x.slot)))return null;
+   return {p_room:r.id,p_revision:r.revision,p_qr:q.qr_token,p_total:r.eligible_count,p_pending:pending.map(x=>x.id),p_approved:approved.map(x=>x.id),p_confirmed:true};
+ }
+ function syncBulkButton(){const plan=bulkPlan(),b=$('bulkapprove');show('bulkapprove',!!plan);b.disabled=!plan||!!$('approvalsearch').value.trim();b.title=b.disabled&&plan?'Xóa bộ lọc để đối chiếu toàn bộ yêu cầu.':'';if(plan)text('bulkapprove','Duyệt tất cả ('+plan.p_pending.length+')');}
+ async function bulkApprove(){
+   const plan=bulkPlan();if(!plan||$('approvalsearch').value.trim()){syncBulkButton();msg('Danh sách chưa đủ điều kiện. Cập nhật yêu cầu và đối chiếu lại.');return;}
+   if(!confirm('Duyệt '+plan.p_pending.length+' yêu cầu chờ; tổng quyền sau duyệt: '+plan.p_total+'.\n\nTôi xác nhận đã đối chiếu trực tiếp TỪNG người đủ điều kiện và từng mã nhận diện trên thiết bị, kể cả người đã được duyệt; mỗi người chỉ có một quyền. Không duyệt nếu có người trùng hoặc chưa xác minh.'))return;
+   const latest=bulkPlan();if(!latest||!same(plan,latest)){msg('Danh sách đã thay đổi. Cập nhật và đối chiếu lại.');return;}
+   let result;
+   try{result=await rpc('bulk_anon',plan);}
+   catch(e){try{await loadRoom(plan.p_room);}catch(_){}msg('Chưa xác nhận duyệt tất cả. Kiểm tra danh sách mới; không tự gửi lại.');return;}
+   try{await loadRoom(plan.p_room);}catch(_){msg('Máy chủ đã phản hồi; cần cập nhật danh sách để đối soát. Không gửi lại.');return;}
+   if(result!==plan.p_pending.length){msg('Phản hồi không khớp. Kiểm tra danh sách; không gửi lại.');return;}
+   msg('Đã duyệt '+result+' yêu cầu. Chưa mở bỏ phiếu.');
+ }
+ $('bulkapprove').onclick=()=>action(bulkApprove);
+ function renderApprovals(){syncBulkButton();const enabled=qrState?.enabled===true,waiting=room.status==='waiting';show('approvalpanel',waiting||enabled);show('enableqr',waiting&&room.id.slice(0,8).toUpperCase()!=='BBCF214C'&&(enabled||room.roster.every(v=>!v.expires_at&&!v.used)));text('enableqr',enabled?'Đổi QR / PIN':'Bật QR chung');show('pinoption',!$('enableqr').hidden);show('refreshrequests',enabled);show('approvalrows',enabled);text('approvalnote',enabled?'Đối chiếu trực tiếp họ tên, suất đại biểu và mã nhận diện trên điện thoại trước khi duyệt. Chỉ một phiên có quyền cho mỗi suất.':'Bật QR chung cho phòng chưa cấp mã riêng. Không thay đổi các phòng cũ.');$('approvalrows').replaceChildren();if(!enabled)return;
  const counts={pending:0,approved:0,rejected:0,revoked:0};for(const x of qrState.items){if(Object.hasOwn(counts,x.state))counts[x.state]++;}
  text('approvalcounts','Chờ duyệt: '+counts.pending+' · Quyền hợp lệ: '+room.roster.filter(v=>v.issued||v.used).length+'/'+room.eligible_count+' · Từ chối: '+counts.rejected+' · Thu hồi: '+counts.revoked+' · QR hết hạn: '+date(qrState.expires_at));
  const filter=$('approvalsearch').value.trim().toLocaleLowerCase('vi');
