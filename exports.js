@@ -13,3 +13,4 @@ function csv(rows){return '\ufeff'+rows.map(r=>r.map(v=>{let s=String(v??'');if(
 function download(type,rows,name){const map={csv:[csv,'text/csv;charset=utf-8'],xlsx:[xlsx,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],docx:[docx,'application/vnd.openxmlformats-officedocument.wordprocessingml.document']};const [fn,mime]=map[type];const url=URL.createObjectURL(new Blob([fn(rows)],{type:mime}));const a=document.createElement('a');a.href=url;a.download=name+'.'+type;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 root.SS04Exports=Object.freeze({xlsx,docx,csv,download});
 })(typeof window==='undefined'?globalThis:window);
+
