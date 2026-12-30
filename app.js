@@ -1,9 +1,10 @@
 'use strict';
 (() => {
- const $=id=>document.getElementById(id), show=(id,on=true)=>{$(id).hidden=!on;}, text=(id,v)=>{$(id).textContent=v;};
+ const $=id=>document.getElementById(id), show=(id,on=true)=>{const n=$(id);if(n.hidden===!!on)n.hidden=!on;}, text=(id,v)=>{const n=$(id),value=String(v);if(n.textContent!==value)n.textContent=value;};
  const c=window.SS03_CONFIG, uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
  const ref=/^[a-z0-9]{20}$/, blocked=new Set(['aczkaeqonltxpzvaysar']);
- let token=null,ctx=null,room=null,busy=false,epoch=0,selection=new Set(),desired=null,qrState=null;
+ let token=null,ctx=null,room=null,busy=false,polling=false,pollVersion=0,epoch=0,selection=new Set(),desired=null,qrState=null,drawnQr=null;
+ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
  const msg=s=>text('message',s);
  const safeConfig=()=>c&&c.ref==='kwgvlxlksevhsrwmrbjk'&&c.deployment_id==='3ad26bee-a54b-4565-9da0-d026d231985f'&&uuid.test(c.deployment_id)&&/^sb_publishable_[A-Za-z0-9_-]{15,200}$/.test(c.key)&&c.site===location.origin+location.pathname&&location.protocol==='https:';
  const storage=()=> 'ss03:'+c.ref+':'+c.deployment_id+':';
@@ -58,29 +59,61 @@
  let list=[],view='overview',editing=null,blank=false,imported=null,creationUncertain=false;
  const status=s=>({draft:'Chưa mở',waiting:'Chờ bỏ phiếu',open:'Đang bỏ phiếu',closed:'Đã khóa'}[s]||'Không rõ');
  const el=(tag,value,cls)=>{const n=document.createElement(tag);if(value!==undefined)n.textContent=String(value);if(cls)n.className=cls;return n;};
- function resetSession(){token=null;ctx=null;room=null;epoch++;list=[];try{del('token');del('pkce');del('room');}catch{}clearCodes();show('workspace',false);show('login');show('logout',false);text('identity','');}
+ function resetSession(){token=null;ctx=null;room=null;qrState=null;drawnQr=null;show('qrbox',false);$('link').value='';epoch++;list=[];try{del('token');del('pkce');del('room');}catch{}clearCodes();show('workspace',false);show('login');show('logout',false);text('identity','');}
  function handle(err){const e=err?.message;const messages={INVALID_VOTER_COUNT:'Nhập tổng số đại biểu là số nguyên từ 1 đến 500.',ROOM_CAPACITY_FULL:'Đã hết suất đại biểu. Chỉ có thể chuyển quyền hoặc thu hồi quyền cũ hợp lệ.',SESSION_EXPIRED:'Phiên hết hạn. Đăng nhập lại.',ORGANIZER_NOT_APPROVED:'Tài khoản Google đã xác minh nhưng chưa được cấp quyền điều hành. Liên hệ người quản trị để cấp không gian trải nghiệm riêng.',ACCESS_DENIED:'Không đủ quyền hoặc chưa có tên trong danh sách.',PROJECT_MISMATCH:'Sai dự án hoặc khóa UAT không còn hợp lệ. Đã chặn.',OAUTH_RESTART:'Phiên Google không hợp lệ. Đăng nhập lại.',REQUEST_REJECTED:'Máy chủ từ chối. Kiểm tra phòng, dữ liệu hoặc SQL SS06 đã được cài đặt chưa.',CONFIG_REQUIRED:'Chỉ chấp nhận website HTTPS SS06 đúng cấu hình.',INVALID_FORM:'Kiểm tra số lượng, tên đại biểu và danh sách ứng viên.',CREATE_UNKNOWN:'Làm mới danh sách phòng để đối soát lần lưu trước.',VOTE_UNKNOWN:'Chưa xác nhận kết quả gửi. Cập nhật phòng trước khi thử lại.'};msg(messages[e]||'Không thể hoàn tất. Kiểm tra kết nối và làm mới.');if(['SESSION_EXPIRED','PROJECT_MISMATCH','OAUTH_RESTART','ORGANIZER_NOT_APPROVED'].includes(e))resetSession();}
- async function action(fn){if(busy)return;busy=true;msg('');try{await fn();}catch(e){handle(e);}finally{busy=false;}}
+ async function action(fn){if(busy)return;busy=true;epoch++;msg('');try{await fn();}catch(e){handle(e);}finally{busy=false;}}
  function table(id,headers,rows){const t=el('table'),h=el('thead'),hr=el('tr'),b=el('tbody');headers.forEach(x=>hr.append(el('th',x)));h.append(hr);for(const row of rows){const tr=el('tr');row.forEach(x=>tr.append(el('td',x)));b.append(tr);}t.append(h,b);$(id).replaceChildren(t);}
  function metrics(id,rows){$(id).replaceChildren();for(const [k,v] of rows){const d=el('div',k,'metric');d.append(el('strong',v));$(id).append(d);}}
  function bar(id,label,n,total){const d=el('div',undefined,'barrow'),p=el('progress');p.max=Math.max(total,1);p.value=n;p.setAttribute('aria-label',label);d.append(el('span',label),p,el('strong',n+' / '+total));$(id).append(d);}
  function renderCatalog(){const a=list.filter(r=>view==='hidden'?r.hidden:view==='archived'?r.archived&&!r.hidden:view==='closed'?r.status==='closed'&&!r.archived&&!r.hidden:view==='draft'?r.status==='draft'&&!r.hidden:view==='active'?['open','waiting'].includes(r.status)&&!r.hidden:!r.hidden);const q=$('search').value.trim().toLocaleLowerCase('vi');$('roomlist').replaceChildren();for(const r of a.filter(r=>(r.title+' '+r.id).toLocaleLowerCase('vi').includes(q))){const b=el('button',undefined,'roomcard');b.append(el('strong',r.title),el('span',status(r.status)+' · '+r.id.slice(0,8)+(ctx.admin?' · '+r.submitted_count+'/'+r.eligible_count+' phiếu':'')));b.onclick=()=>action(()=>loadRoom(r.id));$('roomlist').append(b);}if(!$('roomlist').children.length)$('roomlist').append(el('p','Chưa có phòng phù hợp.','muted'));}
  function dashboard(){show('overview',ctx.admin&&view==='overview');show('catalog');if(ctx.admin){const eligible=list.reduce((s,r)=>s+Number(r.eligible_count),0),submitted=list.reduce((s,r)=>s+Number(r.submitted_count),0);metrics('stats',[['Tổng phòng',list.length],['Đang hoạt động',list.filter(r=>['open','waiting'].includes(r.status)).length],['Chưa mở',list.filter(r=>r.status==='draft').length],['Tổng suất đại biểu',eligible],['Phiếu đã nhận',submitted]]);$('charts').replaceChildren();for(const s of ['draft','waiting','open','closed'])bar('charts',status(s),list.filter(r=>r.status===s).length,list.length);$('progress').replaceChildren();bar('progress','Đã nộp phiếu',submitted,eligible);bar('progress','Chưa nộp phiếu',eligible-submitted,eligible);}renderCatalog();}
- async function rooms(){list=await rpc('list');if(!Array.isArray(list))throw error('REQUEST_REJECTED');dashboard();}
- function nav(v){if(!ctx)return;msg('');clearCodes();view=v;show('create',false);show('detail',false);show('catalog');text('catalogtitle',({overview:'Phòng gần đây',active:'Phòng hoạt động',draft:'Phòng đã lưu',closed:'Đã khóa / chưa lưu',archived:'Hồ sơ đã lưu',hidden:'Phòng đã ẩn'})[v]);document.querySelectorAll('[data-nav]').forEach(b=>b.classList.toggle('active',b.dataset.nav===v));dashboard();}
+ async function rooms(){const next=await rpc('list');if(!Array.isArray(next))throw error('REQUEST_REJECTED');list=next;dashboard();}
+ function nav(v){if(!ctx||busy)return;epoch++;msg('');clearCodes();view=v;show('create',false);show('detail',false);show('catalog');text('catalogtitle',({overview:'Phòng gần đây',active:'Phòng hoạt động',draft:'Phòng đã lưu',closed:'Đã khóa / chưa lưu',archived:'Hồ sơ đã lưu',hidden:'Phòng đã ẩn'})[v]);document.querySelectorAll('[data-nav]').forEach(b=>b.classList.toggle('active',b.dataset.nav===v));dashboard();}
  const ruleLabel=r=>(r.rule==='exact'?'Chọn đúng ':'Chọn tối đa ')+r.selection_limit+' · Bầu '+r.seats+' người · '+(r.allow_blank?'Cho phép phiếu trắng':'Không cho phép phiếu trắng')+' · Ngưỡng '+(r.comparator==='gt'?'>': '≥')+r.threshold+'% / '+({eligible:'đại biểu đủ điều kiện',submitted:'phiếu đã nộp',valid:'phiếu có lựa chọn'}[r.denominator]);
  function evaluate(r){const qualified=r.results.filter(x=>x.qualified),cut=qualified[r.seats-1]?.votes;const tie=qualified.length>r.seats&&cut===qualified[r.seats]?.votes;return {tie,notice:r.den_count===0?'Mẫu số bằng 0; chưa thể xét kết quả.':tie?'Đồng phiếu tại ranh giới ghế; cần quyết định theo quy chế, không tự xác lập người trúng cử.':'Có '+qualified.length+' ứng viên đạt ngưỡng; '+(qualified.length<r.seats?'chưa đủ số ghế. ':'')+'Tổ bầu cử xem xét và xác nhận theo quy chế.'};}
- async function loadRoom(id){const e=++epoch;const r=await rpc('room',{p_room:id});if(e!==epoch)return;if(!r||r.id!==id||r.mode!=='UAT'||r.admin!==true||r.eligible!==false)throw error('PROJECT_MISMATCH');room=r;qrState=null;selection=new Set();blank=false;show('create',false);show('detail');clearCodes();show('qrbox',false);text('roomtitle',r.title);text('roomrule',ruleLabel(r));text('roommode','NGHIỆM THU · '+r.id.slice(0,8));text('status',status(r.status));show('adminpanel',r.admin);show('voterpanel',r.eligible);show('results',false);
- if(r.admin){qrState=await rpc('requests_anon',{p_room:id});if(e!==epoch)return;if(!qrState||typeof qrState.enabled!=='boolean'||!Array.isArray(qrState.items))throw error('REQUEST_REJECTED');metrics('metrics',[['Đại biểu',r.eligible_count],['Đã nộp',r.submitted_count],['Chưa nộp',r.eligible_count-r.submitted_count],['Ứng viên',r.candidates.length]]);show('rostersection',!qrState.anonymous);renderRoster(r);renderApprovals();show('edit',r.status==='draft');show('deletedraft',r.status==='draft'&&!r.opened_at&&r.submitted_count===0&&r.roster.every(v=>!v.used&&!v.issued&&!v.expires_at));show('prepare',r.status==='draft');show('backdraft',r.status==='waiting');show('open',r.status==='waiting');$('open').disabled=r.roster.some(v=>!v.issued);show('close',r.status==='open');show('share',r.status==='waiting'||r.status==='open');if(['waiting','open'].includes(r.status))showCommonQr();show('archive',r.status==='closed');show('hide',r.status==='closed');text('archive',r.archived?'Bỏ lưu hồ sơ':'Lưu hồ sơ');text('hide',r.hidden?'Hiện phòng':'Ẩn phòng');
+ // Fetch a complete, validated read snapshot before touching the visible room.
+ async function roomSnapshot(id,valid=()=>true){
+   const r=await rpc('room',{p_room:id});
+   if(!valid())return null;
+   if(!r||r.id!==id||r.mode!=='UAT'||r.admin!==true||r.eligible!==false)throw error('PROJECT_MISMATCH');
+   if(!Array.isArray(r.roster)||!Array.isArray(r.candidates))throw error('REQUEST_REJECTED');
+   const q=await rpc('requests_anon',{p_room:id});
+   if(!valid())return null;
+   if(!q||typeof q.enabled!=='boolean'||!Array.isArray(q.items)||q.enabled&&!/^[0-9a-f]{64}$/.test(q.qr_token))throw error('REQUEST_REJECTED');
+   return {r,q};
+ }
+ const metricData=r=>[['Đại biểu',r.eligible_count],['Đã nộp',r.submitted_count],['Chưa nộp',r.eligible_count-r.submitted_count],['Ứng viên',r.candidates.length]];
+ const rosterData=(r,q)=>[r.status,r.roster,q.enabled,q.anonymous];
+ const approvalData=(r,q)=>[r.status,r.eligible_count,r.roster,q.enabled,q.anonymous,q.items,q.expires_at];
+ function adminControls(r){
+   show('edit',r.status==='draft');show('deletedraft',r.status==='draft'&&!r.opened_at&&r.submitted_count===0&&r.roster.every(v=>!v.used&&!v.issued&&!v.expires_at));show('prepare',r.status==='draft');show('backdraft',r.status==='waiting');show('open',r.status==='waiting');$('open').disabled=r.roster.some(v=>!v.issued);show('close',r.status==='open');show('share',r.status==='waiting'||r.status==='open');show('archive',r.status==='closed');show('hide',r.status==='closed');text('archive',r.archived?'Bỏ lưu hồ sơ':'Lưu hồ sơ');text('hide',r.hidden?'Hiện phòng':'Ẩn phòng');
+ }
+ function applyRoom({r,q}){
+   const previous=room,priorQr=qrState;
+   const incremental=previous?.id===r.id&&previous.status===r.status&&['waiting','open'].includes(r.status)&&priorQr&&!$('detail').hidden&&$('create').hidden;
+   room=r;qrState=q;
+   if(incremental){
+     text('roomtitle',r.title);text('roomrule',ruleLabel(r));text('status',status(r.status));
+     if(!same(metricData(previous),metricData(r)))metrics('metrics',metricData(r));
+     show('rostersection',!q.anonymous);
+     if(!same(rosterData(previous,priorQr),rosterData(r,q)))renderRoster(r);
+     if(!same(approvalData(previous,priorQr),approvalData(r,q)))renderApprovals();
+     adminControls(r);showCommonQr();return;
+   }
+   selection=new Set();blank=false;show('create',false);show('detail');clearCodes();
+   if(previous?.id!==r.id||!['waiting','open'].includes(r.status)){show('qrbox',false);$('link').value='';drawnQr=null;}
+   text('roomtitle',r.title);text('roomrule',ruleLabel(r));text('roommode','NGHIỆM THU · '+r.id.slice(0,8));text('status',status(r.status));show('adminpanel',r.admin);show('voterpanel',r.eligible);show('results',false);
+   if(r.admin){metrics('metrics',metricData(r));show('rostersection',!q.anonymous);renderRoster(r);renderApprovals();adminControls(r);if(['waiting','open'].includes(r.status))showCommonQr();
  if(r.status==='closed'){show('results');const ok=r.reconciled===true&&r.ballot_count===r.submitted_count;text('reconcile',ok?'Đối soát khớp: '+r.ballot_count+' phiếu, '+r.blank_count+' phiếu trắng, '+r.eligible_count+' đại biểu.':'Đối soát không khớp. Khóa xuất báo cáo.');text('reportmeta',r.unit+' · '+r.title+' · '+r.id+' · Mở '+date(r.opened_at)+' · Đóng '+date(r.closed_at)+' · '+ruleLabel(r));table('resulttable',['STT','Ứng viên','Số phiếu','Tỷ lệ','Đạt ngưỡng'],r.results.map(x=>[x.ordinal,x.name,x.votes,r.den_count?(100*x.votes/r.den_count).toFixed(2)+'%':'—',x.qualified?'Đạt':'Chưa đạt']));text('decision',evaluate(r).notice);$('reportbars').replaceChildren();for(const x of r.results)bar('reportbars',x.name,x.votes,r.den_count);for(const k of ['xlsx','csv','docx','print'])$(k).disabled=!ok;}}
  $('ballot').replaceChildren();show('submitvote',false);show('numberbox',false);$('numbers').value='';
  if(r.eligible){text('votehelp',ruleLabel(r));if(r.voted)$('ballot').append(el('p','Phiếu của bạn đã được ghi nhận. Không thể gửi lại.','notice'));else if(r.status!=='open')$('ballot').append(el('p','Chưa mở hoặc đã đóng phiếu.'));else{for(const x of r.candidates){const l=el('label',undefined,'choice'),i=el('input');i.type='checkbox';i.dataset.candidate=x.id;i.onchange=()=>{if(i.checked){if(selection.size>=r.selection_limit){i.checked=false;msg('Đã đạt số ứng viên tối đa.');return;}selection.add(x.id);blank=false;}else selection.delete(x.id);syncChoices();};l.append(i,el('span',x.ordinal+'. '+x.name));$('ballot').append(l);}if(r.allow_blank){const l=el('label',undefined,'choice'),i=el('input');i.type='checkbox';i.dataset.blank='yes';i.onchange=()=>{blank=i.checked;if(blank)selection.clear();syncChoices();};l.append(i,el('span','Phiếu trắng'));$('ballot').append(l);}show('submitvote');show('numberbox');syncChoices();}}
  }
+ async function loadRoom(id){const e=++epoch;const data=await roomSnapshot(id,()=>e===epoch);if(data&&e===epoch)applyRoom(data);}
  $('numberapply').onclick=()=>{if(!room?.eligible||room.voted||room.status!=='open')return;const a=$('numbers').value.split(',').map(x=>x.trim());if(a.some(x=>!/^\d+$/.test(x))||new Set(a.map(Number)).size!==a.length||a.length>room.selection_limit||a.some(x=>!room.candidates.some(c=>c.ordinal===Number(x)))){msg('STT không hợp lệ hoặc trùng.');return;}selection=new Set(a.map(x=>room.candidates.find(c=>c.ordinal===Number(x)).id));blank=false;syncChoices();};
  function syncChoices(){for(const i of $('ballot').querySelectorAll('input'))i.checked=i.dataset.blank?blank:selection.has(i.dataset.candidate);$('submitvote').disabled=!(blank||selection.size>0&&(room.rule!=='exact'||selection.size===room.selection_limit));}
  function date(v){return v?new Date(v).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'}):'—';}
  let anonymousForm=true;
- function form(r){msg('');if(creationUncertain){msg('Chưa xác nhận lần lưu trước. Làm mới danh sách phòng trước khi tạo lại.');return;}clearCodes();editing=r||null;imported=null;show('importpreview',false);show('detail',false);show('create');$('creator').reset();anonymousForm=!r||qrState?.anonymous===true;show('countfield',anonymousForm);show('namedfields',!anonymousForm);$('voters').required=!anonymousForm;$('votercount').required=anonymousForm;$('votercount').value=anonymousForm&&r?String(r.eligible_count??''):'';text('formtitle',r?'Sửa phòng chưa mở':'Tạo phòng bầu cử');if(r){for(const k of ['title','unit','seats','rule','threshold','comparator','denominator'])$(k).value=r[k];$('limit').value=r.selection_limit;$('blank').checked=r.allow_blank;$('candidates').value=r.candidates.map(x=>x.name).join('\n');$('voters').value=r.roster.map(x=>x.name).join('\n');}$('create').scrollIntoView({block:'start'});}
+ function form(r){epoch++;msg('');if(creationUncertain){msg('Chưa xác nhận lần lưu trước. Làm mới danh sách phòng trước khi tạo lại.');return;}clearCodes();editing=r||null;imported=null;show('importpreview',false);show('detail',false);show('create');$('creator').reset();anonymousForm=!r||qrState?.anonymous===true;show('countfield',anonymousForm);show('namedfields',!anonymousForm);$('voters').required=!anonymousForm;$('votercount').required=anonymousForm;$('votercount').value=anonymousForm&&r?String(r.eligible_count??''):'';text('formtitle',r?'Sửa phòng chưa mở':'Tạo phòng bầu cử');if(r){for(const k of ['title','unit','seats','rule','threshold','comparator','denominator'])$(k).value=r[k];$('limit').value=r.selection_limit;$('blank').checked=r.allow_blank;$('candidates').value=r.candidates.map(x=>x.name).join('\n');$('voters').value=r.roster.map(x=>x.name).join('\n');}$('create').scrollIntoView({block:'start'});}
  function payload(){const candidates=$('candidates').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean),voters=anonymousForm?[]:$('voters').value.split(/\r?\n/).filter(s=>s.trim()).map(s=>({name:s.trim()})),rawCount=$('votercount').value.trim(),count=Number(rawCount);if(anonymousForm&&(!/^[0-9]+$/.test(rawCount)||!Number.isSafeInteger(count)||count<1||count>500))throw error('INVALID_VOTER_COUNT');const seats=Number($('seats').value),limit=Number($('limit').value),threshold=Number($('threshold').value);if(candidates.length<1||candidates.length>500||(anonymousForm?(!Number.isInteger(count)||count<1||count>500):(voters.length<1||voters.length>500))||new Set(candidates.map(x=>x.toLowerCase())).size!==candidates.length||voters.some(x=>!x.name||x.name.length>120)||!Number.isInteger(seats)||!Number.isInteger(limit)||seats<1||limit<seats||limit>candidates.length||!Number.isInteger(threshold)||threshold<0||threshold>100)throw error('INVALID_FORM');return {p_room:editing?.id||null,p_revision:editing?.revision||null,p_title:$('title').value,p_unit:$('unit').value,p_seats:seats,p_limit:limit,p_rule:$('rule').value,p_blank:$('blank').checked,p_threshold:threshold,p_comparator:$('comparator').value,p_denominator:$('denominator').value,p_candidates:candidates,...(anonymousForm?{p_count:count}:{p_voters:voters})};}
  function drawQr(value,canvas=$('qr')){const qr=new window.KPQR(-1,1);qr.addData(value);qr.make();const n=qr.getModuleCount(),sc=Math.max(3,Math.floor(380/(n+8))),cv=canvas;cv.width=cv.height=(n+8)*sc;const x=cv.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,cv.width,cv.height);x.fillStyle='#000';for(let y=0;y<n;y++)for(let k=0;k<n;k++)if(qr.isDark(y,k))x.fillRect((k+4)*sc,(y+4)*sc,sc,sc);}
  function clearCodes() { $('privatecodes').replaceChildren();show('codepanel',false); }
@@ -96,7 +129,7 @@
    if(!room?.admin||qrState?.anonymous||qrState?.enabled||!confirm(act==='batch'?'Cấp mã riêng cho tất cả suất chưa có mã?':act==='reissue'?'Đã xác minh đúng đại biểu? Mã cũ sẽ bị vô hiệu.':'Xác nhận thao tác cấp/thu hồi quyền?'))return;
    const ttl=Number($('ttl').value);if(!Number.isInteger(ttl)||ttl<5||ttl>1440)throw error('INVALID_FORM');
    const id=room.id, codes=await rpc('issue',{p_room:id,p_slot:slot,p_ttl:ttl,p_action:act});await loadRoom(id);
-   if(!Array.isArray(codes))throw error('REQUEST_REJECTED');if(!codes.length){msg('Đã cập nhật quyền.');return;}
+   clearCodes();if(!Array.isArray(codes))throw error('REQUEST_REJECTED');if(!codes.length){msg('Đã cập nhật quyền.');return;}
    const host=$('privatecodes');for(const item of codes){if(!Number.isInteger(item.slot)||!/^(?:[0-9a-f]{24}|[0-9a-f]{64})$/.test(item.code))throw error('REQUEST_REJECTED');
     const d=el('article',undefined,'privatecard'),url=new URL('vote.html',c.site).href+'#room='+id+'&access='+item.code;
     d.append(el('strong','Đại biểu số '+item.slot+' · '+(room.roster.find(v=>v.slot===item.slot)?.name||'')));const input=el('input');input.readOnly=true;input.value=item.code.toUpperCase().match(/.{1,4}/g).join('-');input.setAttribute('aria-label','Mã riêng đại biểu '+item.slot);d.append(input);
@@ -115,7 +148,7 @@
  $('new').onclick=$('navnew').onclick=()=>{if(ctx?.admin&&!busy)form(null);};$('cancel').onclick=()=>show('create',false);$('edit').onclick=()=>{if(room?.admin&&!busy)form(room);};
  $('creator').onsubmit=ev=>{ev.preventDefault();action(async()=>{if(creationUncertain)throw error('CREATE_UNKNOWN');const p=payload();if(!confirm('Lưu phòng nghiệm thu với '+(anonymousForm?p.p_count:p.p_voters.length)+' đại biểu và '+p.p_candidates.length+' ứng viên?'))return;creationUncertain=true;const id=await rpc(anonymousForm?'save_anon':'save',p);await rooms();creationUncertain=false;await loadRoom(id);msg('Đã lưu phòng thành công.');});};
  const transitions={prepare:'prepare',backdraft:'edit',open:'open',close:'close',archive:null,hide:null};for(const k of Object.keys(transitions))$(k).onclick=()=>action(async()=>{if(!room?.admin)return;let a=transitions[k]||(k==='archive'?(room.archived?'unarchive':'archive'):(room.hidden?'unhide':'hide'));if(!confirm(a==='close'?'Đóng phiếu vĩnh viễn? Không thể mở lại.':'Xác nhận: '+$(k).textContent+'?'))return;const id=room.id;await rpc('transition',{p_room:id,p_action:a,p_revision:room.revision});await rooms();await loadRoom(id);if(a==='prepare'&&qrState?.anonymous&&!qrState.enabled){await rpc('enable_anon',{p_room:id,p_revision:room.revision,p_pin:null});await loadRoom(id);}});
- function showCommonQr(){if(!room?.admin)return;const url=new URL('vote.html',c.site).href+'#room='+room.id+(qrState?.enabled?'&join='+qrState.qr_token+(qrState.anonymous?'&mode=approval':'')+(qrState.pin_required?'&pin=1':''):'');if(qrState?.enabled&&!/^[0-9a-f]{64}$/.test(qrState.qr_token))throw error('REQUEST_REJECTED');$('link').value=url;drawQr(url);text('qrhelp',qrState?.enabled?(qrState.anonymous?'Quét QR, gửi yêu cầu và trình mã nhận diện. Không nhập họ tên hoặc Gmail.':'Quét QR, nhập họ tên, trình mã nhận diện để ban tổ chức duyệt. Không cần Gmail.'):'Phòng dùng mã riêng đã cấp. Với phòng mới, bật xét duyệt QR chung để không cần phát mã.');show('qrbox',!qrState?.anonymous||qrState?.enabled===true);}
+ function showCommonQr(){if(!room?.admin)return;const url=new URL('vote.html',c.site).href+'#room='+room.id+(qrState?.enabled?'&join='+qrState.qr_token+(qrState.anonymous?'&mode=approval':'')+(qrState.pin_required?'&pin=1':''):'');if(qrState?.enabled&&!/^[0-9a-f]{64}$/.test(qrState.qr_token))throw error('REQUEST_REJECTED');if($('link').value!==url)$('link').value=url;if(drawnQr!==url){drawQr(url);drawnQr=url;}text('qrhelp',qrState?.enabled?(qrState.anonymous?'Quét QR, gửi yêu cầu và trình mã nhận diện. Không nhập họ tên hoặc Gmail.':'Quét QR, nhập họ tên, trình mã nhận diện để ban tổ chức duyệt. Không cần Gmail.'):'Phòng dùng mã riêng đã cấp. Với phòng mới, bật xét duyệt QR chung để không cần phát mã.');show('qrbox',!qrState?.anonymous||qrState?.enabled===true);}
  function pin8(){const b=new Uint32Array(1);do{crypto.getRandomValues(b);}while(b[0]>=4200000000);return String(b[0]%100000000).padStart(8,'0');}
  function renderApprovals(){const enabled=qrState?.enabled===true,waiting=room.status==='waiting';show('approvalpanel',waiting||enabled);show('enableqr',waiting&&room.id.slice(0,8).toUpperCase()!=='BBCF214C'&&(enabled||room.roster.every(v=>!v.expires_at&&!v.used)));text('enableqr',enabled?'Đổi QR / PIN':'Bật QR chung');show('pinoption',!$('enableqr').hidden);show('refreshrequests',enabled);show('approvalrows',enabled);text('approvalnote',enabled?'Đối chiếu trực tiếp họ tên, suất đại biểu và mã nhận diện trên điện thoại trước khi duyệt. Chỉ một phiên có quyền cho mỗi suất.':'Bật QR chung cho phòng chưa cấp mã riêng. Không thay đổi các phòng cũ.');$('approvalrows').replaceChildren();if(!enabled)return;
  const counts={pending:0,approved:0,rejected:0,revoked:0};for(const x of qrState.items){if(Object.hasOwn(counts,x.state))counts[x.state]++;}
@@ -146,7 +179,7 @@
  const id=room.id;const ok=await rpc('decide_anon',{p_room:id,p_request:x.id,p_ref:x.display_ref,p_action:act,p_ttl:120,p_old_ref:old});if(ok!==true)throw error('REQUEST_REJECTED');await loadRoom(id);msg('Đã cập nhật xét duyệt.');return;}
  const ask=act==='approve'||act==='transfer'?'Đã trực tiếp đối chiếu đại biểu '+x.name+' và mã '+x.display_ref+' trên thiết bị? '+(act==='transfer'?'Phiên cũ sẽ mất quyền.':''): 'Xác nhận '+(act==='reject'?'từ chối':'thu hồi')+' '+x.display_ref+'?';if(!confirm(ask))return;const id=room.id;const ok=await rpc('decide',{p_room:id,p_request:x.id,p_ref:x.display_ref,p_action:act,p_ttl:120});if(ok!==true)throw error('REQUEST_REJECTED');await loadRoom(id);msg('Đã cập nhật xét duyệt.');}
  $('enableqr').onclick=()=>action(async()=>{if(!room?.admin||room.status!=='waiting'||!confirm(qrState?.enabled?'Đổi QR và thiết lập PIN mới? QR cũ hết hiệu lực, quyền đã duyệt được giữ.':'Bật QR chung và xét duyệt trực tiếp?'))return;const pin=$('usepin').checked?pin8():null;const id=room.id;const v=await rpc(qrState?.anonymous?'enable_anon':'enable',{p_room:id,p_revision:room.revision,p_pin:pin});if(v?.room!==id)throw error('REQUEST_REJECTED');await loadRoom(id);$('usepin').checked=false;if(pin)alert('PIN phòng (hiển thị một lần, thông báo trực tiếp cho đại biểu): '+pin);msg('Đã cập nhật QR chung.');});
- if(typeof setInterval==='function')setInterval(async()=>{if(!busy&&room?.status==='waiting'&&qrState?.enabled&&!$('detail').hidden){busy=true;try{await loadRoom(room.id);}catch{/* foreground refresh can retry */}finally{busy=false;}}},10000);
+
  $('refreshrequests').onclick=()=>action(()=>loadRoom(room.id));$('approvalsearch').oninput=()=>{if(room&&qrState)renderApprovals();};
  
  $('share').onclick=()=>{showCommonQr();$('qrbox').scrollIntoView({block:'start'});};$('copy').onclick=()=>action(async()=>{await navigator.clipboard.writeText($('link').value);msg('Đã sao chép link phòng.');});$('downloadqr').onclick=()=>{const a=el('a');a.href=$('qr').toDataURL('image/png');a.download='QR_'+room.id+'.png';a.click();};
@@ -157,6 +190,35 @@
  $('xlsxpreview').onclick=()=>action(async()=>{const f=$('xlsxinput').files[0];if(!f)throw error('INVALID_FORM');const r=await window.RC84Excel.parse(f);imported=r.names; $('importnames').replaceChildren(...imported.map((n,i)=>el('div',(i+1)+'. '+n)));text('importcount','Đọc '+imported.length+' ứng viên. Kiểm tra trước khi thay danh sách.');show('importpreview');});$('importapply').onclick=()=>{if(imported&&confirm('Thay danh sách ứng viên trong biểu mẫu?')){$('candidates').value=imported.join('\n');show('importpreview',false);}};
  $('rosterimport').onclick=()=>action(async()=>{const f=$('rosterfile').files[0];if(!f||f.size>1000000)throw error('INVALID_FORM');const s=await f.text();if(confirm('Thay danh sách đại biểu bằng nội dung tệp?'))$('voters').value=s.replace(/^\uFEFF/,'');});
  if(!safeConfig()){text('configuration','Chỉ mở bản đã cấu hình đúng website HTTPS.');return;}
- $('google').disabled=false;action(restore);if(typeof setInterval==='function')setInterval(()=>{if(ctx?.admin&&$('auto').checked&&!busy&&$('create').hidden&&(!room||!room.eligible||room.voted)&&$('codepanel').hidden)action(async()=>{await rooms();if(room&&!$('detail').hidden&&['waiting','open'].includes(room.status))await loadRoom(room.id);});},10000);
+ // One opt-in poll, independent of foreground actions. Discard stale responses.
+ // Never replace a focused interactive row or an open editor/private code panel.
+ const focusedRow=()=>['roomlist','approvalrows','roster'].some(id=>$(id).contains?.(document.activeElement));
+ const canPoll=()=>ctx?.admin&&$('auto').checked&&!busy&&$('create').hidden&&$('codepanel').hidden&&!document.hidden&&!focusedRow();
+ $('auto').onchange=()=>{pollVersion++;};
+ async function poll(){
+   if(polling||!canPoll())return;
+   polling=true;const e=epoch,pv=pollVersion,id=room?.id,visible=!$('detail').hidden;
+   const valid=()=>e===epoch&&pv===pollVersion&&canPoll()&&room?.id===id&&visible===!$('detail').hidden;
+   try{
+     const next=await rpc('list');
+     if(!valid())return;
+     if(!Array.isArray(next))throw error('REQUEST_REJECTED');
+     // Snapshot separately; no full room reload or QR clear during polling.
+     const data=visible&&id&&['waiting','open'].includes(room.status)?await roomSnapshot(id,valid):null;
+     if(!valid())return;
+     const scroll=typeof window.scrollTo==='function'?[window.scrollX,window.scrollY]:null;
+     const rosterScroll=$('roster').scrollLeft;
+     if(!same(list,next)){list=next;dashboard();}
+     if(data)applyRoom(data);
+     if(scroll&&(window.scrollX!==scroll[0]||window.scrollY!==scroll[1]))window.scrollTo(...scroll);
+     if($('roster').scrollLeft!==rosterScroll)$('roster').scrollLeft=rosterScroll;
+   }catch(err){
+     if(valid()&&['SESSION_EXPIRED','PROJECT_MISMATCH','ACCESS_DENIED'].includes(err?.message)){
+       handle(err);if(ctx)resetSession();
+     }
+     // Transient read failures leave the last complete display intact.
+   }finally{polling=false;}
+ }
+ $('google').disabled=false;action(restore);if(typeof setInterval==='function')setInterval(poll,10000);
 })();
 
