@@ -1,7 +1,20 @@
 'use strict';
 (()=>{const $=id=>document.getElementById(id),c=window.SS03_CONFIG,uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i,codeRe=/^(?:[0-9a-f]{24}|[0-9a-f]{64})$/,normalize=v=>String(v).toLowerCase().replace(/[\s-]/g,'');
 const key='ss06-guest:'+c?.deployment_id;let room='',code='',r=null,selected=new Set(),blank=false,busy=false,uncertain=false,common=null;
-const info=s=>{$('state').textContent=s;},show=(id,on)=>{$(id).hidden=!on;};
+const info=s=>{$('state').textContent=s;};
+ // Hidden controls must be barred from native constraint validation, not just hidden visually.
+ function field(id,enabled,required=false){const i=$(id);i.disabled=!enabled;i.required=!!enabled&&required;}
+ function show(id,on){
+  $(id).hidden=!on;
+  if(id==='commonjoin'){
+   const named=!!on&&!!common&&!common.anonymous,pin=!!on&&!!common&&common.pin===true;
+   field('guestname',named,true);field('guestslot',named);field('guestpin',pin,true);
+  }
+  if(id==='join'||id==='roomfield'){
+   const active=!$('join').hidden;
+   field('room',active&&!$('roomfield').hidden,true);field('code',active,true);
+  }
+ }
 const valid=()=>c?.ref==='kwgvlxlksevhsrwmrbjk'&&c.deployment_id==='3ad26bee-a54b-4565-9da0-d026d231985f'&&/^sb_publishable_[A-Za-z0-9_-]{15,200}$/.test(c.key)&&location.protocol==='https:'&&new URL('vote.html',c.site).href===location.origin+location.pathname;
 async function rpc(name,body){const res=await fetch('https://'+c.ref+'.supabase.co/rest/v1/rpc/ss06_'+name,{method:'POST',headers:{apikey:c.key,'Content-Type':'application/json'},body:JSON.stringify({p_room:room,p_code:code,...body}),cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(20000)});if(!res.ok)throw Error('DENIED');return res.json();}
 function persist(){if(common){common.uncertain=uncertain;saveCommon();return;}try{sessionStorage.setItem(key,JSON.stringify({room,code,uncertain}));}catch{}}
@@ -10,7 +23,7 @@ const secretRe=/^[0-9a-f]{64}$/;
 function newSecret(){return Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('');}
 function saveCommon(){const other=JSON.parse(localStorage.getItem(roomKey(room))||'null');if(other&&other.session!==common.session&&!common.replacing)throw Error('SESSION_EXISTS_OTHER_TAB');delete common.replacing;const val=JSON.stringify(common);localStorage.setItem(roomKey(room),val);localStorage.setItem(activeKey,room);if(localStorage.getItem(roomKey(room))!==val)throw Error('LOCAL_STORAGE_REQUIRED');}
 async function commonRpc(name,body){const res=await fetch('https://'+c.ref+'.supabase.co/rest/v1/rpc/'+(common.anonymous?'ss063_':'ss062_')+name,{method:'POST',headers:{apikey:c.key,'Content-Type':'application/json'},body:JSON.stringify({p_room:room,p_session:common.session,...body}),cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(20000)});if(!res.ok)throw Error('DENIED');return res.json();}
-function commonForm(){show('join',false);show('commonjoin',true);show('pinfield',common.pin);show('namedguest',!common.anonymous);$('guestname').required=!common.anonymous;show('refresh',true);show('forget',true);show('refbox',false);show('newrequest',false);show('ballot',false);info(common.anonymous?'Gửi yêu cầu tham gia, sau đó trình mã nhận diện cho ban tổ chức. Không cần nhập họ tên.':'Nhập họ tên đúng danh sách, sau đó trình mã nhận diện cho ban tổ chức.');}
+function commonForm(){show('join',false);show('pinfield',common.pin===true);show('namedguest',!common.anonymous);show('commonjoin',true);show('refresh',true);show('forget',true);show('refbox',false);show('newrequest',false);show('ballot',false);info(common.anonymous?'Gửi yêu cầu tham gia, sau đó trình mã nhận diện cho ban tổ chức. Không cần nhập họ tên.':'Nhập họ tên đúng danh sách, sau đó trình mã nhận diện cho ban tổ chức.');}
 async function commonState(){const d=await commonRpc('status',{});if(!d||!['not_found','pending','approved','rejected','revoked','denied'].includes(d.state))throw Error('BAD_RESPONSE');show('commonjoin',false);show('join',false);show('ballot',false);show('refresh',true);show('forget',true);show('newrequest',false);
  if(d.state==='not_found'){if(uncertain){info('Chưa xác nhận phiên. Không tạo lại trước khi đối soát.');return;}if(secretRe.test(common.qr))commonForm();else info('Quét lại QR phòng để tham gia.');return;}
  if(d.state==='denied')throw Error('DENIED');
@@ -20,7 +33,14 @@ async function commonState(){const d=await commonRpc('status',{});if(!d||!['not_
  if(d.state==='approved'){code=common.session;await inspect();return;}
  info('Yêu cầu đã bị từ chối, hết hạn hoặc thu hồi. Liên hệ ban tổ chức.');show('newrequest',!uncertain&&secretRe.test(common.qr));
 }
-$('commonjoin').onsubmit=e=>{e.preventDefault();if(busy||uncertain||!common||!secretRe.test(common.qr))return;const name=$('guestname').value.trim(),slot=$('guestslot').value?Number($('guestslot').value):null,pin=$('guestpin').value||null;if(!common.anonymous&&(!name||name.length>120||(slot!==null&&(!Number.isInteger(slot)||slot<1||slot>500))))return;
+$('commonjoin').onsubmit=e=>{e.preventDefault();if(busy||uncertain||!common||$('commonjoin').hidden||!secretRe.test(common.qr))return;
+ // Read only active fields; stale autofill in an unrelated mode must not affect the RPC.
+ const name=common.anonymous?null:$('guestname').value.trim();
+ const slot=common.anonymous||!$('guestslot').value?null:Number($('guestslot').value);
+ const pin=common.pin===true?$('guestpin').value:null;
+ if(!common.anonymous&&(!name||name.length>120)){info('Nhập họ tên đúng danh sách (tối đa 120 ký tự).');$('guestname').focus?.();return;}
+ if(!common.anonymous&&($('guestslot').validity?.badInput||(slot!==null&&(!Number.isInteger(slot)||slot<1||slot>500)))){info('STT phải là số nguyên từ 1 đến 500 hoặc để trống.');$('guestslot').focus?.();return;}
+ if(common.pin===true&&!/^[0-9]{8}$/.test(pin)){info('PIN phòng phải gồm đúng 8 chữ số.');$('guestpin').focus?.();return;}
  $('guestpin').value='';action(async()=>{saveCommon();const d=await commonRpc('join',{p_qr:common.qr,...(common.anonymous?{}:{p_name:name,p_slot:slot}),p_pin:pin});if(d?.state==='denied'){info(common.anonymous?'Không thể tiếp nhận. Kiểm tra QR, PIN nếu có hoặc liên hệ ban tổ chức.':'Không thể tiếp nhận. Kiểm tra họ tên, STT, PIN hoặc QR và liên hệ ban tổ chức.');return;}await commonState();});};
 $('newrequest').onclick=()=>{if(!common||uncertain||!confirm('Tạo phiên xin duyệt mới? Chỉ ban tổ chức mới được chuyển quyền.'))return;action(async()=>{common.replacing=true;common.session=newSecret();code='';saveCommon();commonForm();});};
 
@@ -38,6 +58,7 @@ $('apply').onclick=()=>{if(!r||busy||uncertain)return;const a=$('numbers').value
 $('refresh').onclick=()=>action(common?commonState:inspect);$('submit').onclick=()=>{if($('submit').disabled||!confirm('Gửi phiếu kín? Sau khi ghi nhận không thể sửa hoặc gửi lại.'))return;const choices=blank?[]:[...selected];action(async()=>{uncertain=true;persist();const result=await rpc('vote',{p_choices:choices});if(!['SUBMITTED','ALREADY_SUBMITTED'].includes(result))throw Error('UNKNOWN');await inspect();});};
 $('forget').onclick=()=>{if(busy||uncertain||!confirm(common?'Xóa phiên trên thiết bị? Nếu quay lại phải được ban tổ chức xác minh và cấp quyền lại.':'Xóa mã tại máy? Giữ link riêng để kiểm tra lại khi cần.'))return;try{if(common){localStorage.removeItem(roomKey(room));if(localStorage.getItem(activeKey)===room)localStorage.removeItem(activeKey);}sessionStorage.removeItem(key);}catch{return;}location.replace(location.pathname);};
 window.addEventListener('offline',()=>{info('Mất kết nối. Không thể gửi phiếu.');if(r&&!$('ballot').hidden)sync();});window.addEventListener('online',()=>{info('Đã có mạng. Kiểm tra trạng thái trước khi gửi.');show('ballot',false);});
+show('commonjoin',false);
 const h=new URLSearchParams(location.hash.slice(1));history.replaceState(null,'',location.pathname);if(!valid()){info('Sai địa chỉ website. Đã chặn.');show('join',false);return;}
 // QR token is public entry only; private session never appears in URL.
 try{
