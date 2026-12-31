@@ -13,19 +13,23 @@ const pct=(n,d)=>d?Number((100*n/d).toFixed(2)):'Không xác định';
 const plain=v=>typeof v==='string'&&v.trim()?v.trim():missing;
 const display=v=>typeof v==='number'&&!Number.isInteger(v)?String(v).replace('.',','):String(v??'');
 // Room mode must come from the validated server snapshot, never from report metadata.
-// REAL formatting is opt-in only for a future explicitly authorized server context.
+// Official formatting requires immutable server provenance and the production contract.
 function modeInfo(mode,realEnabled=false){
- if(mode==='UAT')return {label:'NGHIỆM THU',scope:'Dữ liệu giả lập phục vụ nghiệm thu sáng kiến; không phải kết quả bầu cử chính thức.'};
+ if(mode==='UAT')return {label:'NGHIỆM THU',scope:'Hồ sơ lưu trữ từ giai đoạn nghiệm thu; không phải kết quả bầu cử chính thức.'};
  if(mode==='REAL'&&realEnabled===true)return {label:'BẦU CỬ CHÍNH THỨC',scope:null};
  throw Error('REPORT_DATA_INVALID');
 }
 // Official reports require supplied organization data. No defaults or inference.
 const supplied=v=>typeof v==='string'&&v.trim().length>0&&!/^(?:chưa (?:cung cấp|xác định|có)(?: thông tin)?|không (?:rõ|có(?: thông tin)?)|n\/?a|tbd|[-–—_.]+)$/iu.test(v.trim());
-function officialMissing(r,meta={}){
+function organizationMissing(r,meta={}){
  const fields=[['Đơn vị',r?.unit],['Tên cuộc bầu cử',r?.title],['Địa điểm',meta?.place],['Căn cứ tổ chức',meta?.basis],['Trưởng ban kiểm phiếu',meta?.chair],['Thư ký',meta?.secretary]];
  const absent=fields.filter(([,v])=>!supplied(v)).map(([label])=>label);
  const members=typeof meta?.members==='string'?meta.members.split(/\r?\n/).map(v=>v.trim()).filter(Boolean):[];
  if(!members.length||members.some(v=>!supplied(v))||(members.includes('Không có thành viên khác')&&(members.length!==1||meta.signMembers===true)))absent.push('Thành viên ban kiểm phiếu (hoặc ghi rõ Không có thành viên khác; không yêu cầu chữ ký thành viên nếu không có)');
+ return absent;
+}
+function officialMissing(r,meta={}){
+ const absent=organizationMissing(r,meta);
  const timestamp=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(v)?Date.parse(v):NaN;
  const opened=timestamp(r?.opened_at);
  const closed=timestamp(r?.closed_at);
@@ -35,7 +39,7 @@ function officialMissing(r,meta={}){
 }
 function reportFilename(mode,realEnabled=false){
  modeInfo(mode,realEnabled);
- return mode==='REAL'?'BIEN_BAN_KIEM_PHIEU':'BIEN_BAN_KIEM_PHIEU_UAT';
+ return mode==='REAL'?'BIEN_BAN_KIEM_PHIEU':'HO_SO_LUU_TRU_KIEM_PHIEU';
 }
 function model(r,meta={},formatDate=v=>v?new Date(v).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'}):missing,authorization={}){
  const provenance=modeInfo(r?.mode,authorization?.realEnabled===true);
@@ -62,21 +66,25 @@ function model(r,meta={},formatDate=v=>v?new Date(v).toLocaleString('vi-VN',{tim
  const header=['Hạng','STT danh sách','Họ và tên','Số phiếu','Tỷ lệ (%)','Kết quả'];
  const row=x=>[rank(x),x.ordinal,x.name,x.votes,pct(x.votes,d),result(x)];
  let dist=[['Phiếu trắng',z,pct(z,n)]], detail='';
- if(limit===1||r.rule==='exact'||total===(n-z)*limit||total===n-z){
+ if(r.mode==='REAL'){
+   check(Array.isArray(r.distribution)&&r.distribution.every(x=>integer(x.choices)&&x.choices<=limit&&integer(x.count)&&x.count>0)&&new Set(r.distribution.map(x=>x.choices)).size===r.distribution.length);
+   check(r.distribution.reduce((sum,x)=>sum+x.count,0)===n&&r.distribution.reduce((sum,x)=>sum+x.choices*x.count,0)===total&&(r.distribution.find(x=>x.choices===0)?.count||0)===z);
+   dist.push(...r.distribution.filter(x=>x.choices>0).sort((a,b)=>a.choices-b.choices).map(x=>[x.choices+' lựa chọn',x.count,pct(x.count,n)]));
+ }else if(limit===1||r.rule==='exact'||total===(n-z)*limit||total===n-z){
    let k=total===n-z?1:limit;if(n-z)dist.push([k+' lựa chọn',n-z,pct(n-z,n)]);
  }else {dist.push(['Có lựa chọn (chưa tách theo số lựa chọn)',n-z,pct(n-z,n)]);detail='Chưa có bảng phân bố chi tiết theo số lựa chọn; không suy ra từ tổng lượt bầu.';}
  dist.push(['Tổng cộng',n,pct(n,n)]);
  const memberNames=typeof meta.members==='string'?meta.members.split(/\r?\n/).map(x=>x.trim()).filter(Boolean):[];
  const signGroups=[[['TRƯỞNG BAN KIỂM PHIẾU','THƯ KÝ'],['(Ký, ghi rõ họ tên)','(Ký, ghi rõ họ tên)'],[meta.chair?.trim()||'________________',meta.secretary?.trim()||'________________']]];
  if(meta.signMembers===true){const names=memberNames.length?memberNames:['________________'];for(let i=0;i<names.length;i+=2){const pair=names.slice(i,i+2);signGroups.push([pair.map(()=> 'THÀNH VIÊN'),pair.map(()=> '(Ký, ghi rõ họ tên)'),pair]);}}
- const conclusion='Đã đối soát '+n+' phiếu đã nộp trên '+e+' đại biểu đủ điều kiện; '+(n-z)+' phiếu có lựa chọn, '+z+' phiếu trắng. '+(d?((r.mode==='REAL'?'Căn cứ điều kiện xét kết quả của cuộc bầu cử, Ban kiểm phiếu đề nghị xem xét ':'Theo điều kiện xét kết quả đã cấu hình, đề nghị xem xét ')+proposed.length+'/'+seats+' nhân sự'+(proposed.length>5?' (theo danh sách tại mục V)':proposed.length?': '+proposed.map(x=>x.name+' ('+x.votes+' phiếu; '+display(pct(x.votes,d))+'%)').join('; '):'')+'. Còn thiếu '+(seats-proposed.length)+' suất.'+(tie?' Có đồng phiếu tại ranh giới, cần xử lý theo quy chế.':'')):'Mẫu số bằng 0, chưa đủ căn cứ xét kết quả.')+(r.mode==='UAT'?' Đây là kết quả giả lập, không xác lập chức danh; việc công nhận thuộc cấp có thẩm quyền theo quy chế áp dụng.':' Ban kiểm phiếu lập biên bản, báo cáo kết quả để cấp có thẩm quyền xem xét, công nhận theo quy chế áp dụng.');
+ const conclusion='Đã đối soát '+n+' phiếu đã nộp trên '+e+' đại biểu đủ điều kiện; '+(n-z)+' phiếu có lựa chọn, '+z+' phiếu trắng. '+(d?((r.mode==='REAL'?'Căn cứ điều kiện xét kết quả của cuộc bầu cử, Ban kiểm phiếu đề nghị xem xét ':'Theo điều kiện xét kết quả đã cấu hình, đề nghị xem xét ')+proposed.length+'/'+seats+' nhân sự'+(proposed.length>5?' (theo danh sách tại mục V)':proposed.length?': '+proposed.map(x=>x.name+' ('+x.votes+' phiếu; '+display(pct(x.votes,d))+'%)').join('; '):'')+'. Còn thiếu '+(seats-proposed.length)+' suất.'+(tie?' Có đồng phiếu tại ranh giới, cần xử lý theo quy chế.':'')):'Mẫu số bằng 0, chưa đủ căn cứ xét kết quả.')+(r.mode==='UAT'?' Đây là hồ sơ lưu trữ không chính thức, không dùng để công nhận chức danh.':' Ban kiểm phiếu lập biên bản, báo cáo kết quả để cấp có thẩm quyền xem xét, công nhận theo quy chế áp dụng.');
  const sections=[
  {title:'I. Thông tin tổ chức',rows:[['Địa điểm',plain(meta.place)],['Mở bỏ phiếu',formatDate(r.opened_at)],['Kết thúc bỏ phiếu',formatDate(r.closed_at)],['Căn cứ tổ chức',plain(meta.basis)],['Trưởng ban kiểm phiếu',plain(meta.chair)],['Thư ký',plain(meta.secretary)],['Thành viên',memberNames.length?memberNames.join('; '):missing]]},
- {title:'II. Số liệu kiểm phiếu',rows:[['Số ứng viên',sorted.length],['Số người cần bầu',seats],['Giới hạn lựa chọn',limit],['Cách chọn',r.rule==='exact'?'Chọn đúng':'Chọn tối đa'],['Phiếu trắng',r.allow_blank?'Được phép':'Không được phép'],['Điều kiện xét kết quả',(r.comparator==='gt'?'Trên ':'Từ ')+display(r.threshold)+'%'],['Căn cứ mẫu số', {eligible:'Đại biểu đủ điều kiện',submitted:'Phiếu đã nộp',valid:'Phiếu có lựa chọn'}[r.denominator]],['Đại biểu đủ điều kiện',e],['Phiếu đã nộp / đã kiểm',n],['Phiếu có lựa chọn',n-z],['Phiếu trắng đã nộp',z],['Đại biểu chưa nộp',e-n],['Phiếu phát ra (phiếu giấy)','Không áp dụng cho bỏ phiếu trực tuyến'],['Phiếu không hợp lệ','Chưa có số liệu riêng'],['Tổng lượt lựa chọn',total],['Mẫu số xét kết quả',d]]},
+ {title:'II. Số liệu kiểm phiếu',rows:[['Số ứng viên',sorted.length],['Số người cần bầu',seats],['Giới hạn lựa chọn',limit],['Cách chọn',r.rule==='exact'?'Chọn đúng':'Chọn tối đa'],['Phiếu trắng',r.allow_blank?'Được phép':'Không được phép'],['Điều kiện xét kết quả',(r.comparator==='gt'?'Trên ':'Từ ')+display(r.threshold)+'%'],['Căn cứ mẫu số', {eligible:'Đại biểu đủ điều kiện',submitted:'Phiếu đã nộp',valid:'Phiếu có lựa chọn'}[r.denominator]],['Đại biểu đủ điều kiện',e],['Phiếu đã nộp / đã kiểm',n],['Phiếu có lựa chọn',n-z],['Phiếu trắng đã nộp',z],['Đại biểu chưa nộp',e-n],['Phiếu phát ra (phiếu giấy)','Không áp dụng cho bỏ phiếu trực tuyến'],['Phiếu đã ghi nhận không hợp lệ',r.mode==='REAL'?0:'Chưa có số liệu riêng'],['Tổng lượt lựa chọn',total],['Mẫu số xét kết quả',d]]},
  {title:'III. Kết quả từng ứng viên',header,rows:sorted.map(row)},
  {title:'IV. Phân bố phiếu',header:['Số lựa chọn trên phiếu','Số phiếu','Tỷ lệ (%)'],rows:dist,note:detail},
  {title:'V. Danh sách đề nghị xem xét',header,rows:proposed.map(row),note:'Số người đề nghị xem xét: '+proposed.length+'/'+seats+'. Số suất còn thiếu: '+(seats-proposed.length)+'.'+(tie?' Có đồng phiếu tại ranh giới; chờ xử lý theo quy chế.':!d?' Mẫu số bằng 0; chưa đủ căn cứ xét kết quả.':'')},
- {title:'VI. Kết luận và ý kiến',rows:[['Kết luận',conclusion],['Ý kiến / diễn biến khác',plain(meta.notes)]]}
+ {title:'VI. Kết luận và ý kiến',rows:[['Kết luận',conclusion],...(r.mode==='REAL'&&!meta.notes?.trim()?[]:[['Ý kiến / diễn biến khác',plain(meta.notes)]])]}
  ];
  return {unit:plain(r.unit),title:plain(r.title),heading:'BIÊN BẢN KIỂM PHIẾU',scope:provenance.scope,sections,signatures:signGroups.flat()};
 }
@@ -114,6 +122,6 @@ function printReport(m,target){
 }
 function csv(report){const rows=flat(report).map(x=>x.values);return '\ufeff'+rows.map(r=>r.map(v=>{let s=display(v);if(/^[\s]*[=+\-@\t\r]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';}).join(',')).join('\r\n');}
 function download(type,rows,name){const map={csv:[csv,'text/csv;charset=utf-8'],xlsx:[xlsx,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],docx:[docx,'application/vnd.openxmlformats-officedocument.wordprocessingml.document']};const [fn,mime]=map[type];const url=URL.createObjectURL(new Blob([fn(rows)],{type:mime}));const a=document.createElement('a');a.href=url;a.download=name+'.'+type;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
-root.SS04Exports=Object.freeze({modeInfo,officialMissing,reportFilename,model,flat,xlsx,docx,csv,download,printReport,display});
+root.SS04Exports=Object.freeze({modeInfo,organizationMissing,officialMissing,reportFilename,model,flat,xlsx,docx,csv,download,printReport,display});
 })(typeof window==='undefined'?globalThis:window);
 
