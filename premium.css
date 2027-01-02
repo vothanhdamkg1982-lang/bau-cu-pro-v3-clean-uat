@@ -50,3 +50,10 @@ h1,h2,h3,.brand strong,.brand small,.pro-banner h1,.pro-banner small,.pro-banner
 }
 @media(max-width:480px){.pro-content #auth::before{height:124px}.up02-login-intro h1{font-size:27px}}
 }
+
+/* SC01.3: readable in-place help; screen only. */
+@media screen {
+.sc013-hint {display:block; font-family:inherit; font-size:12px; font-weight:400; line-height:1.45; color:#654b38; margin:5px 0 0; white-space:normal; overflow-wrap:anywhere; letter-spacing:normal; text-transform:none;}
+.sc013-entry-hint {display:block; color:#623a28; background:#fff4dc; border-left:3px solid #b48737; border-radius:5px; padding:10px 12px; line-height:1.55; font-size:14px; overflow-wrap:anywhere;}
+.sc013-entry-hint:empty {display:none;}
+}
