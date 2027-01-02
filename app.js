@@ -22,7 +22,7 @@
    if(!response.ok){
      if(response.status===401)throw error('SESSION_EXPIRED');
      let code;try{code=JSON.parse(await response.text())?.message;}catch{}
-     if(['REVIEW_ACCESS_NOT_APPROVED','REVIEW_ROOM_ACTIVE','REVIEW_ACCESS_DENIED','REVIEW_IDENTITY_CHANGED'].includes(code))throw error(code);
+     if(['REVIEW_ACCESS_NOT_APPROVED','REVIEW_ROOM_ACTIVE','REVIEW_ACCESS_DENIED','REVIEW_IDENTITY_CHANGED','SC01_LICENSE_REQUIRED'].includes(code))throw error(code);
      throw error(response.status===403?'ACCESS_DENIED':'REQUEST_REJECTED');
    }
    const value=await response.text();return value?JSON.parse(value):null;
@@ -53,7 +53,9 @@
  }
  async function restore(){
    const q=new URLSearchParams(location.search), code=q.get('code');
-   const entry=q.get('access');
+   const entry=q.get('access')==='council'?'admin':q.get('access');
+   if(q.get('license')==='center'&&!code){sessionStorage.setItem('sc01:center-intent:BC','1');del('token');del('pkce');del('login_scope');cleanUrl();return;}
+
    let requestedScope=null;
    // A portal link selects a sign-in entrance, never a permission. Do not reuse a previous account.
    if(!q.has('code')&&!q.has('error')&&!q.has('error_code')&&q.getAll('access').length===1&&loginScopes.has(entry)){
@@ -78,7 +80,21 @@
    if(!token)return;
    const u=await fetchJson('/auth/v1/user');
    if(!u?.id||!Array.isArray(u.identities)||!u.identities.some(i=>i.provider==='google'))throw error('ACCESS_DENIED');
+   let lic=null;
+   try{lic=await fetchJson('/rest/v1/rpc/sc01_license_session','POST',{});}catch{}
+   if(lic?.app==='BC'&&lic?.version===1&&lic?.ready===true&&lic.scope==='activation_required'){
+     show('sc01Activation');show('logout');text('sc01Status',u.email||'');return;
+   }
    ctx=await rpc('context');
+   if(ctx.reviewer!==false||ctx.admin!==true||(lic&& !['owner','customer'].includes(lic.scope)))throw error('ORGANIZER_NOT_APPROVED');
+   if(lic?.scope==='customer'&&!(lic.ready===true&&lic.app==='BC'&&lic.version===1))throw error('ACCESS_DENIED');
+   requestedScope='admin';
+   show('sc01Activation',false);show('sc01Center',lic?.scope==='owner'||!lic);
+   if(sessionStorage.getItem('sc01:center-intent:BC')==='1'){
+      sessionStorage.removeItem('sc01:center-intent:BC');
+      if(lic?.scope!=='owner')throw error('ACCESS_DENIED');
+      sessionStorage.setItem('sc01:center-token:BC',token);location.assign('https://vothanhdamkg1982-lang.github.io/kiem-phieu-pro-v11/portal/license.html');return;
+   }
    if(ctx.deployment_id!==c.deployment_id||ctx.project_ref!==c.ref )throw error('PROJECT_MISMATCH');
    if(ctx.admin!==true)throw error(requestedScope==='council'?'COUNCIL_NOT_APPROVED':'ORGANIZER_NOT_APPROVED');
    // Server context is the only authority; local intent never grants a role.
@@ -86,14 +102,14 @@
    if(requestedScope===null)requestedScope=ctx.reviewer===true?'council':'admin';
    if(!scopeAllowed(ctx,requestedScope))throw error(requestedScope==='council'?'COUNCIL_NOT_APPROVED':'ADMIN_SCOPE_REQUIRED');
    set('login_scope',requestedScope);
-   if(typeof ctx.real_enabled!=='boolean'||(ctx.real_enabled===true&&ctx.production_contract!==true))throw error('PROJECT_MISMATCH');await rooms();show('login',false);show('workspace');show('logout');show('new',canCreate());show('sidebar',ctx.admin);show('autoarea',ctx.admin);if(!ctx.admin)$('workspace').classList.add('voter-only');text('identity',ctx.email);text('workspace_mode',ctx.reviewer?'Không gian độc lập của hội đồng':canCreate()?'Điều hành bầu cử':'Chưa được cấp quyền tạo cuộc bầu cử chính thức. Hồ sơ cũ vẫn có thể tra cứu.');$('navnew').disabled=!canCreate();show('navhistory',!ctx.reviewer);text('role',ctx.reviewer?'KHÔNG GIAN TRẢI NGHIỆM':'QUẢN TRỊ');show('reviewadmin',!ctx.reviewer);
+   if(typeof ctx.real_enabled!=='boolean'||(ctx.real_enabled===true&&ctx.production_contract!==true))throw error('PROJECT_MISMATCH');await rooms();show('login',false);show('workspace');show('logout');show('new',canCreate());show('sidebar',ctx.admin);show('autoarea',ctx.admin);if(!ctx.admin)$('workspace').classList.add('voter-only');text('identity',ctx.email);text('workspace_mode',ctx.reviewer?'Không gian độc lập của hội đồng':canCreate()?'Điều hành bầu cử':'Chưa được cấp quyền tạo cuộc bầu cử chính thức. Hồ sơ cũ vẫn có thể tra cứu.');$('navnew').disabled=!canCreate();show('navhistory',!ctx.reviewer);text('role',ctx.reviewer?'KHÔNG GIAN TRẢI NGHIỆM':'QUẢN TRỊ');show('reviewadmin',false);
    if(uuid.test(desired||'')&&activeList().some(r=>r.id===desired))await loadRoom(desired);
  }
  let list=[],view='overview',editing=null,blank=false,imported=null,creationUncertain=false;
  const status=s=>({draft:'Chưa mở',waiting:'Chờ bỏ phiếu',open:'Đang bỏ phiếu',closed:'Đã khóa'}[s]||'Không rõ');
  const el=(tag,value,cls)=>{const n=document.createElement(tag);if(value!==undefined)n.textContent=String(value);if(cls)n.className=cls;return n;};
- function resetSession(){clearReportMeta();token=null;ctx=null;room=null;qrState=null;drawnQr=null;show('qrbox',false);$('link').value='';epoch++;list=[];desired=null;editing=null;imported=null;creationUncertain=false;selection.clear();blank=false;view='overview';show('detail',false);show('create',false);for(const id of ['roomlist','stats','charts','progress','approvalrows','approvalcounts','roster','metrics','resulttable','reportbars','ballot','importnames','printreport'])$(id).replaceChildren();for(const id of ['title','unit','candidates','voters','votercount','reviewemail','search','approvalsearch','numbers'])$(id).value='';$('qr').width=0;try{del('token');del('pkce');del('room');del('login_scope');}catch{}clearCodes();show('workspace',false);show('login');show('logout',false);text('identity','');}
- function handle(err){const e=err?.message;const messages={INVALID_VOTER_COUNT:'Nhập tổng số đại biểu là số nguyên từ 1 đến 500.',ROOM_CAPACITY_FULL:'Đã hết suất đại biểu. Chỉ có thể chuyển quyền hoặc thu hồi quyền cũ hợp lệ.',SESSION_EXPIRED:'Phiên hết hạn. Đăng nhập lại.',ORGANIZER_NOT_APPROVED:'Tài khoản Google đã xác minh nhưng chưa được cấp quyền điều hành. Liên hệ tác giả để cấp không gian riêng.',COUNCIL_NOT_APPROVED:'Tài khoản này chưa có quyền hội đồng. Hãy sử dụng tài khoản độc lập đã được tác giả cấp quyền.',ADMIN_SCOPE_REQUIRED:'Tài khoản này không thuộc không gian quản trị. Hãy chọn lối vào hội đồng hoặc đăng nhập lại bằng tài khoản quản trị.',ACCESS_DENIED:'Không đủ quyền hoặc chưa có tên trong danh sách.',PROJECT_MISMATCH:'Không xác minh được cấu hình hệ thống. Đã chặn.',OAUTH_RESTART:'Phiên Google không hợp lệ. Đăng nhập lại.',REVIEW_ACCESS_NOT_APPROVED:'Quyền hội đồng không còn hiệu lực. Vui lòng liên hệ tác giả.',REVIEW_ROOM_ACTIVE:'Không thể thu hồi khi còn phòng chờ hoặc đang mở. Yêu cầu hội đồng đóng hoặc xử lý phòng trước.',REVIEW_ACCESS_DENIED:'Không thể cấp quyền cho tài khoản này.',REVIEW_IDENTITY_CHANGED:'Định danh Google không khớp. Dừng cấp quyền.',REVIEW_RESULT_UNCONFIRMED:'Máy chủ chưa xác nhận thay đổi quyền. Không coi thao tác là thành công.',REQUEST_REJECTED:'Máy chủ từ chối. Kiểm tra quyền, trạng thái phòng và kết nối.',CONFIG_REQUIRED:'Chỉ chấp nhận website HTTPS SS06 đúng cấu hình.',INVALID_FORM:'Kiểm tra số lượng, tên đại biểu và danh sách ứng viên.',CREATE_UNKNOWN:'Làm mới danh sách phòng để đối soát lần lưu trước.',VOTE_UNKNOWN:'Chưa xác nhận kết quả gửi. Cập nhật phòng trước khi thử lại.'};msg(messages[e]||'Không thể hoàn tất. Kiểm tra kết nối và làm mới.');if(['SESSION_EXPIRED','PROJECT_MISMATCH','OAUTH_RESTART','ORGANIZER_NOT_APPROVED','COUNCIL_NOT_APPROVED','ADMIN_SCOPE_REQUIRED','REVIEW_ACCESS_NOT_APPROVED'].includes(e))resetSession();}
+ function resetSession(){show('sc01Activation',false);show('sc01Center',false);$('sc01Code').value='';sessionStorage.removeItem('sc01:center-token:BC');sessionStorage.removeItem('sc01:center-intent:BC');clearReportMeta();token=null;ctx=null;room=null;qrState=null;drawnQr=null;show('qrbox',false);$('link').value='';epoch++;list=[];desired=null;editing=null;imported=null;creationUncertain=false;selection.clear();blank=false;view='overview';show('detail',false);show('create',false);for(const id of ['roomlist','stats','charts','progress','approvalrows','approvalcounts','roster','metrics','resulttable','reportbars','ballot','importnames','printreport'])$(id).replaceChildren();for(const id of ['title','unit','candidates','voters','votercount','reviewemail','search','approvalsearch','numbers'])$(id).value='';$('qr').width=0;try{del('token');del('pkce');del('room');del('login_scope');}catch{}clearCodes();show('workspace',false);show('login');show('logout',false);text('identity','');}
+ function handle(err){const e=err?.message;const messages={INVALID_VOTER_COUNT:'Nhập tổng số đại biểu là số nguyên từ 1 đến 500.',ROOM_CAPACITY_FULL:'Đã hết suất đại biểu. Chỉ có thể chuyển quyền hoặc thu hồi quyền cũ hợp lệ.',SESSION_EXPIRED:'Phiên hết hạn. Đăng nhập lại.',SC01_LICENSE_REQUIRED:'Bản quyền không còn hiệu lực.',ORGANIZER_NOT_APPROVED:'Tài khoản Google đã xác minh nhưng chưa được cấp quyền điều hành. Liên hệ tác giả để cấp không gian riêng.',COUNCIL_NOT_APPROVED:'Tài khoản này chưa có quyền hội đồng. Hãy sử dụng tài khoản độc lập đã được tác giả cấp quyền.',ADMIN_SCOPE_REQUIRED:'Tài khoản này không thuộc không gian quản trị. Hãy chọn lối vào hội đồng hoặc đăng nhập lại bằng tài khoản quản trị.',ACCESS_DENIED:'Không đủ quyền hoặc chưa có tên trong danh sách.',PROJECT_MISMATCH:'Không xác minh được cấu hình hệ thống. Đã chặn.',OAUTH_RESTART:'Phiên Google không hợp lệ. Đăng nhập lại.',REVIEW_ACCESS_NOT_APPROVED:'Quyền hội đồng không còn hiệu lực. Vui lòng liên hệ tác giả.',REVIEW_ROOM_ACTIVE:'Không thể thu hồi khi còn phòng chờ hoặc đang mở. Yêu cầu hội đồng đóng hoặc xử lý phòng trước.',REVIEW_ACCESS_DENIED:'Không thể cấp quyền cho tài khoản này.',REVIEW_IDENTITY_CHANGED:'Định danh Google không khớp. Dừng cấp quyền.',REVIEW_RESULT_UNCONFIRMED:'Máy chủ chưa xác nhận thay đổi quyền. Không coi thao tác là thành công.',REQUEST_REJECTED:'Máy chủ từ chối. Kiểm tra quyền, trạng thái phòng và kết nối.',CONFIG_REQUIRED:'Chỉ chấp nhận website HTTPS SS06 đúng cấu hình.',INVALID_FORM:'Kiểm tra số lượng, tên đại biểu và danh sách ứng viên.',CREATE_UNKNOWN:'Làm mới danh sách phòng để đối soát lần lưu trước.',VOTE_UNKNOWN:'Chưa xác nhận kết quả gửi. Cập nhật phòng trước khi thử lại.'};msg(messages[e]||'Không thể hoàn tất. Kiểm tra kết nối và làm mới.');if(['SC01_LICENSE_REQUIRED','SESSION_EXPIRED','PROJECT_MISMATCH','OAUTH_RESTART','ORGANIZER_NOT_APPROVED','COUNCIL_NOT_APPROVED','ADMIN_SCOPE_REQUIRED','REVIEW_ACCESS_NOT_APPROVED'].includes(e))resetSession();}
  async function action(fn,check=true){if(busy)return;busy=true;epoch++;msg('');try{if(check&&ctx?.reviewer===true)await verifyCouncil();await fn();}catch(e){handle(e);}finally{busy=false;}}
  function table(id,headers,rows){const t=el('table'),h=el('thead'),hr=el('tr'),b=el('tbody');headers.forEach(x=>hr.append(el('th',x)));h.append(hr);for(const row of rows){const tr=el('tr');row.forEach(x=>tr.append(el('td',x)));b.append(tr);}t.append(h,b);$(id).replaceChildren(t);}
  function metrics(id,rows){$(id).replaceChildren();for(const [k,v] of rows){const d=el('div',k,'metric');d.append(el('strong',v));$(id).append(d);}}
@@ -191,6 +207,8 @@
  function reportError(e){msg(e?.message==='REPORT_METADATA_UNSAVED'?'Hãy lưu thông tin biên bản trước khi xuất.':e?.message==='REPORT_METADATA_REQUIRED'?'Chưa đủ thông tin biên bản: '+e.fields.join('; ')+'.':'Chưa thể xuất biên bản: dữ liệu đối soát không đầy đủ hoặc không nhất quán.');}
  function reportName(){return window.SS04Exports.reportFilename(room.mode,ctx?.production_contract===true);}
  function report(type){if(!reportReady(type))return;try{window.SS04Exports.download(type,reportRows(room),reportName());}catch(e){reportError(e);}}
+ $('sc01Redeem').onclick=()=>action(async()=>{const p_code=$('sc01Code').value.trim();if(!/^[a-f0-9]{64}$/.test(p_code)){text('sc01Status','Mã không hợp lệ.');return;}try{const r=await fetchJson('/rest/v1/rpc/sc01_redeem','POST',{p_code});if(r?.scope!=='customer'||r.ready!==true)throw Error();$('sc01Code').value='';await restore();}catch{text('sc01Status','Không thể kích hoạt. Kiểm tra mã, tài khoản hoặc liên hệ tác giả.');}},false);
+ $('sc01Cancel').onclick=()=>resetSession();
  $('google').onclick=()=>action(()=>beginLogin('admin'));$('googleCouncil').onclick=()=>action(()=>beginLogin('council'));
  $('logout').onclick=()=>action(async()=>{try{await fetchJson('/auth/v1/logout?scope=local','POST');msg('Đã đăng xuất.');}catch{msg('Đã xóa phiên tại máy; chưa xác nhận thu hồi trên máy chủ.');}finally{resetSession();}},false);
  $('reload').onclick=()=>action(async()=>{await rooms();creationUncertain=false;if(room&&!$('detail').hidden)await loadRoom(room.id);});$('refreshroom').onclick=()=>action(()=>loadRoom(room.id));
@@ -268,11 +286,9 @@
  const canPoll=()=>ctx?.admin&&$('auto').checked&&!busy&&$('create').hidden&&$('codepanel').hidden&&!document.hidden&&!focusedRow();
  $('auto').onchange=()=>{pollVersion++;};
  async function checkCouncilSession(){
-   if(ctx?.reviewer!==true||busy||polling||document.hidden)return;
+   if(ctx?.customer!==true||busy||polling||document.hidden)return;
    const e=epoch;polling=true;
-   try{await verifyCouncil();}catch(err){
-     if(e===epoch&&ctx?.reviewer===true&&['SESSION_EXPIRED','PROJECT_MISMATCH','ACCESS_DENIED','REVIEW_ACCESS_NOT_APPROVED'].includes(err?.message)){handle(err);if(ctx)resetSession();}
-   }finally{polling=false;}
+   try{const r=await fetchJson('/rest/v1/rpc/sc01_license_session','POST',{});if(r?.scope!=='customer'||r?.ready!==true||r?.app!=='BC'||r?.version!==1){if(e===epoch){resetSession();msg('Bản quyền không còn hiệu lực.');}}}catch(err){if(e===epoch&&['SESSION_EXPIRED','ACCESS_DENIED'].includes(err?.message)){resetSession();msg('Phiên bản quyền không còn hiệu lực.');}}finally{polling=false;}
  }
  async function poll(){
    if(polling||!canPoll())return;
